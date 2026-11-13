@@ -48,6 +48,33 @@ final class WLP_Admin {
 		$this->client = new WLP_Canada_Post_Client();
 	}
 
+	/** Shares saved-box selection with companion workspaces; the supplied contents are never saved. */
+	public static function fulfillment_preset( WC_Order $contents ): array {
+		return ( new self() )->quick_buy_preset( $contents );
+	}
+
+	/** Shares the Logistics order-status query with the companion fulfillment queue. */
+	public static function fulfillment_query_statuses(): array {
+		return ( new self() )->logistics_query_statuses();
+	}
+
+	/** Includes only orders from the existing retail or wholesale to-ship buckets. */
+	public static function fulfillment_eligible( WC_Order $order ): bool {
+		$admin = new self();
+		if ( ! $order->has_status( $admin->logistics_query_statuses() ) ) { return false; }
+		if ( $order->has_status( 'pending' ) && ! $admin->is_wholesale_order( $order ) && ! in_array( 'pending', WLP_Settings::eligible_statuses(), true ) ) { return false; }
+		return in_array( $admin->order_logistics_state( $order ), array( 'to_be_shipped', 'wholesale_to_ship' ), true );
+	}
+
+	/** Shares customer service matching and the existing faster Xpresspost recommendation. */
+	public static function fulfillment_rate_choice( WC_Order $order, array $preset, array $rates ): array {
+		$admin = new self();
+		return array(
+			'suggested' => $admin->suggested_rate_payload( array( array( 'preset' => $preset, 'rates' => $rates ) ), $order, (string) $preset['id'] ),
+			'customerShipping' => $admin->order_shipping_payload( $order ),
+		);
+	}
+
 	/**
 	 * Registers admin hooks and actions.
 	 */

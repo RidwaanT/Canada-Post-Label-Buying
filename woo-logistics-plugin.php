@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Woo Logistics Plugin
  * Description: Adds a WooCommerce logistics desk for Canada Post label creation, printing, and tracking metadata.
- * Version: 0.1.239
+ * Version: 0.1.245
  * Author: North End Tech
  * Requires PHP: 8.1
  * Requires Plugins: woocommerce
@@ -18,7 +18,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 if ( ! defined( 'WLP_VERSION' ) ) {
-	define( 'WLP_VERSION', '0.1.239' );
+	define( 'WLP_VERSION', '0.1.245' );
 }
 
 if ( ! defined( 'WLP_FILE' ) ) {
@@ -124,14 +124,16 @@ if ( ! function_exists( 'wlp_shutdown_guard' ) ) {
 
 register_shutdown_function( 'wlp_shutdown_guard' );
 
-// Background verification runs independently of the admin bootstrap.
-require_once __DIR__ . '/includes/class-wlp-manifest-verifier.php';
-add_action('plugins_loaded', static function(): void {
- if (class_exists('WooCommerce') && 'yes' !== get_option('wlp_bootstrap_disabled', 'no')) { WLP_Manifest_Verifier::register(); }
-});
-register_deactivation_hook(__FILE__, static function(): void {
- if (function_exists('as_unschedule_all_actions')) { as_unschedule_all_actions('wlp_verify_manifests', array(), 'wlp-manifests'); }
-});
+// Preserve the separately installed manifest verifier when available.
+if ( is_readable( __DIR__ . '/includes/class-wlp-manifest-verifier.php' ) ) {
+    require_once __DIR__ . '/includes/class-wlp-manifest-verifier.php';
+    add_action('plugins_loaded', static function(): void {
+        if (class_exists('WooCommerce') && 'yes' !== get_option('wlp_bootstrap_disabled', 'no')) { WLP_Manifest_Verifier::register(); }
+    });
+    register_deactivation_hook(__FILE__, static function(): void {
+        if (function_exists('as_unschedule_all_actions')) { as_unschedule_all_actions('wlp_verify_manifests', array(), 'wlp-manifests'); }
+    });
+}
 
 // Customer portal hooks stay separate from the admin-only Logistics bootstrap.
 add_action( 'plugins_loaded', static function(): void {
@@ -201,7 +203,56 @@ if ( ! function_exists( 'wlp_load_class_files' ) ) {
 	}
 }
 
+// Authenticated maintenance endpoint; same WooCommerce key permissions as order edits.
+add_action( 'rest_api_init', static function (): void {
+    register_rest_route( 'wc/v3/wlp-peptigo-capi', '/receipt/(?P<id>\d+)', array(
+        'methods' => 'POST',
+        'permission_callback' => static fn(): bool => current_user_can( 'manage_woocommerce' ) && current_user_can( 'edit_shop_orders' ),
+        'callback' => static function ( WP_REST_Request $request ) {
+            require_once WLP_PATH . 'includes/class-wlp-meta-capi.php';
+            $order = wc_get_order( absint( $request['id'] ) );
+            if ( ! $order instanceof WC_Order ) {
+                return new WP_Error( 'not_found', 'Quote not found.', array( 'status' => 404 ) );
+            }
+            if ( ! $order->get_meta( '_wlp_meta_capi_submitted_receipt' ) || ( $request->get_param( 'audit_wire' ) === true && empty( $order->get_meta( '_wlp_meta_capi_submitted_receipt' )['outbound'] ) ) ) {
+                // Retain the original deduplication ID and original submission time.
+                $order->delete_meta_data( '_wlp_meta_capi_submitted_sent_at' );
+                $order->save_meta_data();
+            }
+            $result = WLP_Meta_CAPI::send_outcome( $order, 'submitted' );
+            return rest_ensure_response( array( 'result' => $result,
+                'receipt' => $order->get_meta( '_wlp_meta_capi_submitted_receipt' ) ) );
+        },
+    ) );
+} );
+
+add_action( 'admin_menu', static function (): void {
+    require_once WLP_PATH . 'includes/class-wlp-meta-capi.php';
+    add_submenu_page( 'woocommerce', 'Peptigo quote CAPI', 'Peptigo quote CAPI', 'manage_woocommerce', 'wlp-peptigo-capi', array( WLP_Meta_CAPI::class, 'diagnostic_page' ) );
+} );
+add_action( 'admin_post_wlp_peptigo_capi_token', static function (): void {
+    require_once WLP_PATH . 'includes/class-wlp-meta-capi.php';
+    WLP_Meta_CAPI::save_peptigo_token();
+} );
+add_action( 'admin_post_wlp_peptigo_quote_resend', static function (): void {
+    require_once WLP_PATH . 'includes/class-wlp-meta-capi.php';
+    WLP_Meta_CAPI::diagnostic_resend();
+} );
+
 // Register on every request: Action Scheduler's async runner is not a wlp_* AJAX action.
+add_action( 'pg_wholesale_quote_saved', static function ( int $order_id ): void {
+	require_once WLP_PATH . 'includes/class-wlp-meta-capi.php';
+	try {
+		WLP_Meta_CAPI::queue_submission( $order_id );
+	} catch ( Throwable $error ) {
+		wc_get_logger()->error( 'Could not queue Peptigo quote CAPI for order ' . $order_id, array( 'source' => 'wlp-peptigo-capi' ) );
+	}
+} );
+add_action( 'wlp_peptigo_quote_capi', static function ( int $order_id, int $attempt = 0 ): void {
+	require_once WLP_PATH . 'includes/class-wlp-meta-capi.php';
+	WLP_Meta_CAPI::send_submission( $order_id, $attempt );
+}, 10, 2 );
+
 add_action( 'wlp_manifest_quick_worker', static function ( string $id, int $attempt = 0 ): void {
 	if ( ! class_exists( 'WooCommerce' ) ) { return; }
 	wlp_load_class_files();

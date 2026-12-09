@@ -9,11 +9,13 @@ require_once __DIR__ . '/class-wlp-manifest-reconciliation.php';
 require_once __DIR__ . '/class-wlp-contract-xml.php';
 require_once __DIR__ . '/class-wlp-contract-operations.php';
 require_once __DIR__ . '/class-wlp-manifest-quick-submit.php';
+require_once __DIR__ . '/trait-wlp-mcp-manifests.php';
 final class WLP_Contract_Shipping {
 	use WLP_Contract_XML;
 	use WLP_Manifest_Workspace;
 	use WLP_Contract_Operations;
 	use WLP_Manifest_Quick_Submit;
+	use WLP_Mcp_Manifests;
 
 	/** Registers the protected operations screen. */
 	public static function register(): void {
